@@ -1,0 +1,24 @@
+# Endpoints used by the WEB PAGE.
+from fastapi import APIRouter, HTTPException
+
+import state
+
+router = APIRouter(prefix="/api")
+
+
+@router.get("/state")
+def get_state():
+    return state.snapshot()
+
+
+@router.post("/start")
+def start():
+    if not state.start_race():
+        raise HTTPException(status_code=409, detail="A race is already running")
+    return {"ok": True}
+
+
+@router.post("/reset")
+def reset():
+    state.reset()
+    return {"ok": True}
