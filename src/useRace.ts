@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Race, RaceEvent } from "./types";
 import { applyEvent, initialRace } from "./racelogic.ts";
-import { parseLine } from "./parseLine.ts";
+import { createHardwareTranslator } from "./hardwareTranslator.ts";
 
 const WS_URL = "ws://localhost:8000/ws"; // the address of your FastAPI server
 
@@ -39,37 +39,46 @@ export function useRace() {
     let socket: WebSocket;
     let retryTimer: number | undefined;
     let stopped = false;
+    const translator = createHardwareTranslator(); // remembers the board's last state
 
     function connect() {
-      socket = new WebSocket(WS_URL);
-      socketRef.current = socket;
+      const ws = new WebSocket(WS_URL);
+      socket = ws;
+      socketRef.current = ws;
 
-      socket.onopen = () => setConnected(true);
+      // React runs this effect twice while developing, which creates a first socket that is
+      // closed again. Only the newest socket may change the "connected" state.
+      ws.onopen = () => {
+        if (socketRef.current === ws) setConnected(true);
+      };
 
-      socket.onmessage = (e) => {
+      ws.onmessage = (e) => {
         try {
           const payload: unknown = JSON.parse(e.data);
-          const event = isRaceEvent(payload)
-            ? payload
-            : typeof payload === "object" &&
-                payload !== null &&
-                "text" in payload &&
-                typeof payload.text === "string"
-              ? parseLine(payload.text)
-              : typeof payload === "string"
-                ? parseLine(payload)
-                : null;
-          if (!event) {
-            console.warn("Ignoring unrecognized backend message:", e.data);
-            return;
+
+          let events: RaceEvent[] = [];
+          if (isRaceEvent(payload)) {
+            events = [payload]; // a ready-made event
+          } else if (
+            typeof payload === "object" &&
+            payload !== null &&
+            "text" in payload &&
+            typeof payload.text === "string"
+          ) {
+            events = translator.translate(payload.text); // a line printed by the board
+          } else if (typeof payload === "string") {
+            events = translator.translate(payload);
           }
-          setRace((current) => applyEvent(current, event));
+
+          if (events.length === 0) return; // nothing new (the board repeats its status)
+          setRace((current) => events.reduce((race, event) => applyEvent(race, event), current));
         } catch {
           console.error("Could not read message:", e.data);
         }
       };
 
-      socket.onclose = () => {
+      ws.onclose = () => {
+        if (socketRef.current !== ws) return; // an old socket closing: ignore it
         setConnected(false);
         if (!stopped) retryTimer = window.setTimeout(connect, 2000); // try again in 2 s
       };
@@ -88,6 +97,10 @@ export function useRace() {
     const socket = socketRef.current;
     if (socket && socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({ command }));
+      // Show "waiting for hardware" right away, the board's answer follows
+      if (command === "start") {
+        setRace((current) => applyEvent(current, { type: "status", state: "waiting" }));
+      }
     }
   }, []);
 

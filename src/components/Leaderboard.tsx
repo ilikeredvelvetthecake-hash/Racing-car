@@ -1,5 +1,5 @@
 import type { Car, RaceState } from "../types";
-import { useRace } from "../useRace";
+import { useRace } from "../useRace.ts";
 
 // A small colored square for each car, so you can tell them apart.
 const SWATCH: Record<number, string> = {
@@ -38,6 +38,10 @@ export default function Leaderboard() {
   const ranked = [...cars].sort((a, b) => score(a) - score(b));
   const foulCars = cars.filter((c) => c.foul);
   const showFoul = foulCars.length > 0 || race.foulUnknown;
+  // Don't send another START while waiting for the board or while a race is active.
+  const raceRunning =
+    state === "waiting" || state === "red" || state === "yellow" || state === "green";
+  const canStart = connected && !raceRunning;
 
   let statusText = "Live";
   let statusDot = "bg-[#38D96B]"; // green
@@ -69,20 +73,13 @@ export default function Leaderboard() {
         </div>
         <p className="text-xs text-[#FFD23F]">{MESSAGES[state]}</p>
 
-        {/* No START button for now: the race is started with the button on the board */}
-        {(state === "idle" || state === "finished") && (
-          <p className="text-[10px] text-[#9AA3B5]">PRESS THE BUTTON ON THE BOARD</p>
-        )}
-
-        {/* Escape hatch if the hardware stops answering */}
-        {connected && state !== "idle" && (
-          <button
-            onClick={() => send("reset")}
-            className="cursor-pointer text-[10px] text-[#9AA3B5] underline"
-          >
-            RESET
-          </button>
-        )}
+        <button
+          onClick={() => send("start")}
+          disabled={!canStart}
+          className="border-4 border-[#FFD23F] bg-[#D62839] px-8 py-3 text-sm shadow-[4px_4px_0_#8F1A26] enabled:cursor-pointer enabled:hover:bg-[#EF5A69] disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {state === "finished" ? "RACE AGAIN" : "START"}
+        </button>
       </section>
 
       {/* Foul alert: only appears when a car started early */}
