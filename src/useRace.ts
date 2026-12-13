@@ -1,34 +1,10 @@
-// Connects the page to the backend through a WebSocket and keeps the race up to date.
+// Connects the dashboard to the FastAPI WebSocket and maintains 2-lane race state.
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Race, RaceEvent } from "./types";
-import { applyEvent, initialRace } from "./racelogic.ts";
-import { createHardwareTranslator } from "./hardwareTranslator.ts";
+import { parseBoardPayload } from "./hardwareTranslator.ts";
+import { applyBoardMessage, initialRace, markWaitingForHardware } from "./racelogic.ts";
+import type { Race, RaceCommand } from "./types";
 
-const WS_URL = "ws://localhost:8000/ws"; // the address of your FastAPI server
-
-function isRaceEvent(value: unknown): value is RaceEvent {
-  if (typeof value !== "object" || value === null) return false;
-  const event = value as Record<string, unknown>;
-
-  if (event.type === "status") return event.state === "idle" || event.state === "waiting";
-  if (event.type === "light") {
-    return event.state === "red" || event.state === "yellow" || event.state === "green";
-  }
-  if (event.type === "foul") {
-    return event.car_id === null || (typeof event.car_id === "number" && Number.isInteger(event.car_id));
-  }
-  if (event.type === "result") {
-    return (
-      typeof event.car_id === "number" &&
-      Number.isInteger(event.car_id) &&
-      typeof event.lap_time_s === "number" &&
-      Number.isFinite(event.lap_time_s) &&
-      (event.speed_kmh === null ||
-        (typeof event.speed_kmh === "number" && Number.isFinite(event.speed_kmh)))
-    );
-  }
-  return false;
-}
+const WS_URL = "ws://localhost:8000/ws"; // FastAPI WebSocket endpoint
 
 export function useRace() {
   const [race, setRace] = useState<Race>(initialRace);
@@ -39,15 +15,12 @@ export function useRace() {
     let socket: WebSocket;
     let retryTimer: number | undefined;
     let stopped = false;
-    const translator = createHardwareTranslator(); // remembers the board's last state
 
     function connect() {
       const ws = new WebSocket(WS_URL);
       socket = ws;
       socketRef.current = ws;
 
-      // React runs this effect twice while developing, which creates a first socket that is
-      // closed again. Only the newest socket may change the "connected" state.
       ws.onopen = () => {
         if (socketRef.current === ws) setConnected(true);
       };
@@ -55,32 +28,18 @@ export function useRace() {
       ws.onmessage = (e) => {
         try {
           const payload: unknown = JSON.parse(e.data);
-
-          let events: RaceEvent[] = [];
-          if (isRaceEvent(payload)) {
-            events = [payload]; // a ready-made event
-          } else if (
-            typeof payload === "object" &&
-            payload !== null &&
-            "text" in payload &&
-            typeof payload.text === "string"
-          ) {
-            events = translator.translate(payload.text); // a line printed by the board
-          } else if (typeof payload === "string") {
-            events = translator.translate(payload);
-          }
-
-          if (events.length === 0) return; // nothing new (the board repeats its status)
-          setRace((current) => events.reduce((race, event) => applyEvent(race, event), current));
+          const message = parseBoardPayload(payload);
+          if (!message) return; // ignore non-JSON debug lines or unrecognized messages
+          setRace((current) => applyBoardMessage(current, message));
         } catch {
-          console.error("Could not read message:", e.data);
+          console.error("Could not read WebSocket message:", e.data);
         }
       };
 
       ws.onclose = () => {
-        if (socketRef.current !== ws) return; // an old socket closing: ignore it
+        if (socketRef.current !== ws) return;
         setConnected(false);
-        if (!stopped) retryTimer = window.setTimeout(connect, 2000); // try again in 2 s
+        if (!stopped) retryTimer = window.setTimeout(connect, 2000);
       };
     }
 
@@ -92,14 +51,12 @@ export function useRace() {
     };
   }, []);
 
-  // Send a button press to the backend.
-  const send = useCallback((command: "start" | "reset") => {
+  const send = useCallback((command: RaceCommand) => {
     const socket = socketRef.current;
     if (socket && socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({ command }));
-      // Show "waiting for hardware" right away, the board's answer follows
-      if (command === "start") {
-        setRace((current) => applyEvent(current, { type: "status", state: "waiting" }));
+      if (command === "START") {
+        setRace((current) => markWaitingForHardware(current));
       }
     }
   }, []);

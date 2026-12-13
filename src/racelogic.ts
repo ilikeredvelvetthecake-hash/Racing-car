@@ -1,57 +1,77 @@
-// The rules of the page: how each message from the backend changes the race.
-// These are plain functions (no React), so they are easy to read and test.
-import type { Car, Race, RaceEvent } from "./types";
+// Pure state transitions for the 2-lane race dashboard.
+import type { BoardMessage, LaneId, LaneTelemetry, Race } from "./types";
 
-// One name per car the hardware reports. Your hardware races ONE car at a time.
-const CAR_NAMES = ["Car 1"];
-
-function freshCars(): Car[] {
-  return CAR_NAMES.map((name, i) => ({
-    carId: i + 1,
+function makeLane(id: LaneId, name: string): LaneTelemetry {
+  return {
+    id,
     name,
-    lapTimeS: null,
-    speedKmh: null,
-    foul: false,
-  }));
+    state: "WAITING",
+    startDetected: false,
+    timeS: null,
+  };
 }
 
 export function initialRace(): Race {
-  return { state: "idle", cars: freshCars(), foulUnknown: false };
+  return {
+    state: "IDLE",
+    waitingForHardware: false,
+    elapsedSeconds: 0,
+    startDetected: false,
+    sequence: 0,
+    laneA: makeLane("A", "Lane A"),
+    laneB: makeLane("B", "Lane B"),
+    winner: "NONE",
+    lastAck: null,
+    lastError: null,
+  };
 }
 
-// The lap is over when every car has either a lap time or a foul.
-function checkFinished(race: Race): Race {
-  const allDone = race.cars.every((c) => c.lapTimeS !== null || c.foul);
-  return allDone ? { ...race, state: "finished" } : race;
-}
+export function applyBoardMessage(race: Race, message: BoardMessage): Race {
+  switch (message.type) {
+    case "status":
+      return {
+        ...race,
+        state: message.state,
+        waitingForHardware: false,
+        elapsedSeconds: message.elapsedSeconds,
+        startDetected: message.startDetected,
+        sequence: message.sequence,
+        laneA: {
+          ...race.laneA,
+          state: message.laneAState,
+          startDetected: message.startDetectedA,
+          timeS: message.timeA,
+        },
+        laneB: {
+          ...race.laneB,
+          state: message.laneBState,
+          startDetected: message.startDetectedB,
+          timeS: message.timeB,
+        },
+        winner: message.winner,
+        lastError: null,
+      };
 
-export function applyEvent(race: Race, event: RaceEvent): Race {
-  switch (event.type) {
-    case "status": {
-      const hasFoul = race.foulUnknown || race.cars.some((car) => car.foul);
-      if (event.state === "waiting" && hasFoul) return { ...race, state: event.state };
-      return { state: event.state, cars: freshCars(), foulUnknown: false };
-    }
+    case "ack":
+      return {
+        ...race,
+        waitingForHardware: message.accepted ? race.waitingForHardware : false,
+        lastAck: message,
+      };
 
-    case "light": // red / yellow / green
-      return { ...race, state: event.state };
-
-    case "foul": {
-      const carExists = race.cars.some((c) => c.carId === event.car_id);
-      if (event.car_id === null || !carExists) {
-        return { ...race, state: "finished", foulUnknown: true };
-      }
-      const cars = race.cars.map((c) => (c.carId === event.car_id ? { ...c, foul: true } : c));
-      return checkFinished({ ...race, cars });
-    }
-
-    case "result": {
-      const cars = race.cars.map((c) =>
-        c.carId === event.car_id
-          ? { ...c, lapTimeS: event.lap_time_s, speedKmh: event.speed_kmh }
-          : c,
-      );
-      return checkFinished({ ...race, cars });
-    }
+    case "error":
+      return {
+        ...race,
+        waitingForHardware: false,
+        lastError: message.message,
+      };
   }
+}
+
+export function markWaitingForHardware(race: Race): Race {
+  return {
+    ...race,
+    waitingForHardware: true,
+    lastError: null,
+  };
 }

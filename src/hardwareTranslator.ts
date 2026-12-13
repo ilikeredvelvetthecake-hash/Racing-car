@@ -1,81 +1,132 @@
-// Understands what the MAIN board prints and turns it into RaceEvents for racelogic.ts.
-//
-// The board prints JSON lines, for example:
-//   {"type":"status","state":"RED","elapsedSeconds":0.000,"startDetected":false,"sequence":1}
-//   {"type":"ack","command":"START","accepted":true,"message":"Race started"}
-// It repeats the status line 4 times a second, so we only act when the state CHANGES.
-// Older text lines (RED LIGHT, Race time: ...) still work through parseLine().
-import type { RaceEvent } from "./types";
-import { parseLine } from "./parseLine.ts";
+// Parses and validates 2-lane ESP32 MAIN JSON messages (status, ack, error).
+// Non-JSON debug lines are ignored and return null.
+import type {
+  AckMessage,
+  BoardMessage,
+  BoardRaceState,
+  ErrorMessage,
+  LaneState,
+  StatusMessage,
+  Winner,
+} from "./types";
 
-export function createHardwareTranslator() {
-  let lastState: string | null = null;
+const VALID_RACE_STATES = new Set<BoardRaceState>([
+  "IDLE",
+  "RED",
+  "YELLOW",
+  "RUNNING",
+  "FINISHED",
+  "STOPPED",
+]);
 
-  function fromStatus(msg: Record<string, unknown>): RaceEvent[] {
-    const state = String(msg.state ?? "").toUpperCase();
-    if (state === lastState) return []; // nothing new
-    const previous = lastState;
-    lastState = state;
+const VALID_LANE_STATES = new Set<LaneState>([
+  "WAITING",
+  "RUNNING",
+  "FINISHED",
+  "FALSE_START",
+]);
 
-    switch (state) {
-      case "RED":
-        // A new race: clear the old numbers (idle), then show the red light
-        return [
-          { type: "status", state: "idle" },
-          { type: "light", state: "red" },
-        ];
-      case "YELLOW":
-        return [{ type: "light", state: "yellow" }];
-      case "RUNNING": // the green light is on and the timer is running
-        return [{ type: "light", state: "green" }];
-      case "FALSE_START":
-        return [{ type: "foul", car_id: 1 }]; // there is only one car
-      case "FINISHED": {
-        const lapTimeS = Number(msg.elapsedSeconds);
-        if (!Number.isFinite(lapTimeS)) return [];
-        return [{ type: "result", car_id: 1, lap_time_s: lapTimeS, speed_kmh: null }];
-      }
-      case "IDLE":
-        // The board went back to idle in the middle of a race (it was restarted): reset the page
-        if (previous === "RED" || previous === "YELLOW" || previous === "RUNNING") {
-          return [{ type: "status", state: "idle" }];
-        }
-        return [];
-      default:
-        return [];
-    }
+const VALID_WINNERS = new Set<Winner>(["NONE", "A", "B", "TIE"]);
+
+function asRaceState(value: unknown): BoardRaceState | null {
+  const upper = String(value ?? "").toUpperCase() as BoardRaceState;
+  return VALID_RACE_STATES.has(upper) ? upper : null;
+}
+
+function asLaneState(value: unknown): LaneState {
+  const upper = String(value ?? "").toUpperCase() as LaneState;
+  return VALID_LANE_STATES.has(upper) ? upper : "WAITING";
+}
+
+function asWinner(value: unknown): Winner {
+  const upper = String(value ?? "").toUpperCase() as Winner;
+  return VALID_WINNERS.has(upper) ? upper : "NONE";
+}
+
+function asNullableTime(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return value;
   }
+  return null;
+}
 
-  function fromAck(msg: Record<string, unknown>): RaceEvent[] {
-    // The board refused START (a race is already active): forget the last state, so the
-    // board's real state is sent to the page again with its next status line.
-    if (String(msg.command ?? "").toUpperCase() === "START" && msg.accepted === false) {
-      lastState = null;
-    }
-    return [];
+function parseStatus(msg: Record<string, unknown>): StatusMessage | null {
+  const state = asRaceState(msg.state);
+  if (!state) return null;
+
+  const elapsed =
+    typeof msg.elapsedSeconds === "number" && Number.isFinite(msg.elapsedSeconds) && msg.elapsedSeconds >= 0
+      ? msg.elapsedSeconds
+      : 0;
+  const sequence =
+    typeof msg.sequence === "number" && Number.isInteger(msg.sequence) && msg.sequence >= 0
+      ? msg.sequence
+      : 0;
+
+  return {
+    type: "status",
+    state,
+    elapsedSeconds: elapsed,
+    startDetected: Boolean(msg.startDetected),
+    sequence,
+    laneAState: asLaneState(msg.laneAState),
+    laneBState: asLaneState(msg.laneBState),
+    startDetectedA: Boolean(msg.startDetectedA),
+    startDetectedB: Boolean(msg.startDetectedB),
+    timeA: asNullableTime(msg.timeA),
+    timeB: asNullableTime(msg.timeB),
+    winner: asWinner(msg.winner),
+  };
+}
+
+function parseAck(msg: Record<string, unknown>): AckMessage | null {
+  if (typeof msg.command !== "string" || typeof msg.accepted !== "boolean") {
+    return null;
   }
+  return {
+    type: "ack",
+    command: msg.command,
+    accepted: msg.accepted,
+    message: typeof msg.message === "string" ? msg.message : "",
+  };
+}
 
-  function translate(text: string): RaceEvent[] {
-    const line = text.trim();
+function parseError(msg: Record<string, unknown>): ErrorMessage | null {
+  if (typeof msg.message !== "string") return null;
+  return {
+    type: "error",
+    message: msg.message,
+  };
+}
 
-    if (!line.startsWith("{")) {
-      const event = parseLine(line); // older text lines
-      return event ? [event] : [];
-    }
+export function parseBoardObject(value: unknown): BoardMessage | null {
+  if (typeof value !== "object" || value === null) return null;
+  const msg = value as Record<string, unknown>;
 
-    let parsed: unknown;
+  if (msg.type === "status") return parseStatus(msg);
+  if (msg.type === "ack") return parseAck(msg);
+  if (msg.type === "error") return parseError(msg);
+  return null;
+}
+
+export function parseBoardPayload(payload: unknown): BoardMessage | null {
+  if (typeof payload === "string") {
+    const trimmed = payload.trim();
+    if (!trimmed.startsWith("{")) return null;
     try {
-      parsed = JSON.parse(line);
+      return parseBoardObject(JSON.parse(trimmed));
     } catch {
-      return []; // a broken line
+      return null;
     }
-    if (typeof parsed !== "object" || parsed === null) return [];
-
-    const msg = parsed as Record<string, unknown>;
-    if (msg.type === "status") return fromStatus(msg);
-    if (msg.type === "ack") return fromAck(msg);
-    return []; // {"type":"error",...} and anything else
   }
 
-  return { translate };
+  if (typeof payload === "object" && payload !== null) {
+    if ("text" in payload && typeof (payload as Record<string, unknown>).text === "string") {
+      return parseBoardPayload((payload as Record<string, unknown>).text);
+    }
+    return parseBoardObject(payload);
+  }
+
+  return null;
 }
