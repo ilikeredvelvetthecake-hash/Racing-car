@@ -1,57 +1,112 @@
-import type { Car, RaceState } from "../types";
+import type { BoardRaceState, LaneId, LaneState, LaneTelemetry, Winner } from "../types";
 import { useRace } from "../useRace.ts";
 
-// A small colored square for each car, so you can tell them apart.
-const SWATCH: Record<number, string> = {
-  1: "bg-[#FF4D5E]",
-  2: "bg-[#3FA9FF]",
+const LANE_SWATCH: Record<LaneId, string> = {
+  A: "bg-[#FF4D5E]",
+  B: "bg-[#3FA9FF]",
 };
 
-// The three start lights. "on" is the color when that light is lit.
 const LIGHTS = [
-  { key: "red", on: "bg-[#FF4D5E]" },
-  { key: "yellow", on: "bg-[#FFD23F]" },
-  { key: "green", on: "bg-[#38D96B]" },
+  { key: "RED", on: "bg-[#FF4D5E]" },
+  { key: "YELLOW", on: "bg-[#FFD23F]" },
+  { key: "RUNNING", on: "bg-[#38D96B]" },
 ] as const;
 
-// The message shown for each race state.
-const MESSAGES: Record<RaceState, string> = {
-  idle: "READY",
-  waiting: "WAITING FOR HARDWARE...",
-  red: "GET READY...",
-  yellow: "GET READY...",
-  green: "GO!",
-  finished: "LAP FINISHED",
+const RACE_MESSAGES: Record<BoardRaceState, string> = {
+  IDLE: "READY",
+  RED: "GET READY...",
+  YELLOW: "SET...",
+  RUNNING: "GO!",
+  FINISHED: "RACE FINISHED",
+  STOPPED: "RACE STOPPED",
 };
 
-// Lower lap time = better rank. Cars with a foul or no lap yet go to the bottom.
-function score(car: Car) {
-  return car.foul || car.lapTimeS === null ? 9999 : car.lapTimeS;
+const LANE_STATE_LABEL: Record<LaneState, string> = {
+  WAITING: "WAITING",
+  RUNNING: "RUNNING",
+  FINISHED: "FINISHED",
+  FALSE_START: "FALSE START",
+};
+
+function formatTime(timeS: number | null): string {
+  return timeS === null ? "--.---" : `${timeS.toFixed(3)}s`;
+}
+
+function formatDelta(lane: LaneTelemetry, other: LaneTelemetry): string | null {
+  if (lane.timeS === null || other.timeS === null) return null;
+  const diff = lane.timeS - other.timeS;
+  if (Math.abs(diff) < 0.0005) return "0.000s";
+  const sign = diff > 0 ? "+" : "-";
+  return `${sign}${Math.abs(diff).toFixed(3)}s`;
+}
+
+function getWinnerBanner(winner: Winner, laneA: LaneTelemetry, laneB: LaneTelemetry) {
+  if (winner === "A") {
+    return { title: "LANE A WINS!", subtitle: "CHECKERED FLAG", tone: "bg-[#D62839] text-white" };
+  }
+  if (winner === "B") {
+    return { title: "LANE B WINS!", subtitle: "CHECKERED FLAG", tone: "bg-[#1B5EA8] text-white" };
+  }
+  if (winner === "TIE") {
+    return { title: "TIE RACE!", subtitle: "DEAD HEAT", tone: "bg-[#FFD23F] text-[#0A0A12]" };
+  }
+  if (laneA.state === "FALSE_START" && laneB.state === "FALSE_START") {
+    return {
+      title: "BOTH LANES FALSE STARTED",
+      subtitle: "NO WINNER",
+      tone: "bg-[#D62839] text-white",
+    };
+  }
+  return null;
 }
 
 export default function Leaderboard() {
-  // race = the data, connected = is the backend reachable, send = send a command
   const { race, connected, send } = useRace();
-  const { state, cars } = race;
+  const {
+    state,
+    waitingForHardware,
+    elapsedSeconds,
+    sequence,
+    laneA,
+    laneB,
+    winner,
+    lastError,
+  } = race;
 
-  // Work out what to show.
-  const ranked = [...cars].sort((a, b) => score(a) - score(b));
-  const foulCars = cars.filter((c) => c.foul);
-  const showFoul = foulCars.length > 0 || race.foulUnknown;
-  // Don't send another START while waiting for the board or while a race is active.
-  const raceRunning =
-    state === "waiting" || state === "red" || state === "yellow" || state === "green";
-  const canStart = connected && !raceRunning;
+  const raceActive =
+    waitingForHardware || state === "RED" || state === "YELLOW" || state === "RUNNING";
+  const canStart = connected && !raceActive;
+  const canStop = connected && (state === "RED" || state === "YELLOW" || state === "RUNNING");
+
+  const statusMessage = waitingForHardware ? "WAITING FOR HARDWARE..." : RACE_MESSAGES[state];
+  const winnerBanner = getWinnerBanner(winner, laneA, laneB);
+  const anyFalseStart = laneA.state === "FALSE_START" || laneB.state === "FALSE_START";
 
   let statusText = "Live";
-  let statusDot = "bg-[#38D96B]"; // green
+  let statusDot = "bg-[#38D96B]";
   if (!connected) {
     statusText = "Disconnected";
-    statusDot = "bg-[#FF4D5E]"; // red
-  } else if (showFoul) {
-    statusText = "Foul";
     statusDot = "bg-[#FF4D5E]";
+  } else if (lastError) {
+    statusText = `Error: ${lastError}`;
+    statusDot = "bg-[#FF4D5E]";
+  } else if (anyFalseStart) {
+    statusText = "False Start";
+    statusDot = "bg-[#FF4D5E]";
+  } else if (state === "STOPPED") {
+    statusText = "Stopped";
+    statusDot = "bg-[#FFD23F]";
   }
+
+  const lanes: Array<{ lane: LaneTelemetry; other: LaneTelemetry }> = [
+    { lane: laneA, other: laneB },
+    { lane: laneB, other: laneA },
+  ];
+
+  const timeDelta =
+    laneA.timeS !== null && laneB.timeS !== null
+      ? Math.abs(laneA.timeS - laneB.timeS).toFixed(3) + "s"
+      : null;
 
   return (
     <main className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#2B2E36] p-4 text-white">
@@ -61,7 +116,7 @@ export default function Leaderboard() {
       </h1>
       <p className="text-2xl text-[#FFD23F]">★★★</p>
 
-      {/* Start lights + message + START button */}
+      {/* Start lights + status + START / STOP controls */}
       <section className="flex flex-col items-center gap-3">
         <div className="flex gap-3">
           {LIGHTS.map((light) => (
@@ -71,73 +126,120 @@ export default function Leaderboard() {
             />
           ))}
         </div>
-        <p className="text-xs text-[#FFD23F]">{MESSAGES[state]}</p>
 
-        <button
-          onClick={() => send("start")}
-          disabled={!canStart}
-          className="border-4 border-[#FFD23F] bg-[#D62839] px-8 py-3 text-sm shadow-[4px_4px_0_#8F1A26] enabled:cursor-pointer enabled:hover:bg-[#EF5A69] disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          {state === "finished" ? "RACE AGAIN" : "START"}
-        </button>
+        <p className="text-xs text-[#FFD23F]">{statusMessage}</p>
+
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            onClick={() => send("START")}
+            disabled={!canStart}
+            className="border-4 border-[#FFD23F] bg-[#D62839] px-8 py-3 text-sm shadow-[4px_4px_0_#8F1A26] enabled:cursor-pointer enabled:hover:bg-[#EF5A69] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {state === "FINISHED" || state === "STOPPED" ? "RACE AGAIN" : "START"}
+          </button>
+
+          <button
+            onClick={() => send("STOP")}
+            disabled={!canStop}
+            className="border-4 border-[#9AA3B5] bg-[#161922] px-6 py-3 text-sm text-white shadow-[4px_4px_0_#0A0A12] enabled:cursor-pointer enabled:hover:bg-[#262A36] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            STOP
+          </button>
+        </div>
       </section>
 
-      {/* Foul alert: only appears when a car started early */}
-      {showFoul && (
-        <div className="w-full max-w-xl border-4 border-[#FFD23F] bg-[#D62839] p-4 text-center">
-          <p className="text-base">FOUL DETECTED!</p>
-          <p className="mt-2 text-xs text-[#FFD23F]">
-            {foulCars.length > 0
-              ? foulCars.map((c) => c.name.toUpperCase()).join(" AND ") + " STARTED EARLY"
-              : "A CAR STARTED EARLY"}
+      {/* Winner / Tie / Both False Start Banner */}
+      {winnerBanner && (
+        <div className={`w-full max-w-2xl border-4 border-[#FFD23F] p-4 text-center ${winnerBanner.tone}`}>
+          <p className="text-base">{winnerBanner.title}</p>
+          <p className="mt-2 text-[10px] opacity-90">
+            {winnerBanner.subtitle}
+            {timeDelta ? ` · DELTA ${timeDelta}` : ""}
           </p>
         </div>
       )}
 
-      {/* The board */}
-      <section className="w-full max-w-xl border-4 border-[#FFD23F] bg-[#0A0A12] p-4 shadow-[6px_6px_0_#D62839]">
-        {/* Column titles */}
-        <div className="grid grid-cols-[2rem_1fr_6rem_8rem] gap-2 pb-3 text-[10px] text-[#9AA3B5]">
-          <span>#</span>
-          <span>Car</span>
-          <span className="text-right">Lap time</span>
-          <span className="text-right">Speed</span>
+      {/* Side-by-side Lane A & Lane B Telemetry */}
+      <section className="w-full max-w-2xl border-4 border-[#FFD23F] bg-[#0A0A12] p-4 shadow-[6px_6px_0_#D62839]">
+        <div className="mb-3 flex items-center justify-between border-b-2 border-[#262A36] pb-3 text-[10px] text-[#9AA3B5]">
+          <span>RACE #{sequence}</span>
+          <span>ELAPSED: {elapsedSeconds.toFixed(3)}s</span>
         </div>
 
-        {/* One row per car */}
-        {ranked.map((car, index) => (
-          <div
-            key={car.carId}
-            className={
-              "grid grid-cols-[2rem_1fr_6rem_8rem] items-center gap-2 border-t-2 border-dashed border-[#262A36] py-3 text-xs " +
-              (car.foul
-                ? "text-[#FF4D5E]" // red for the car that fouled
-                : index === 0 && car.lapTimeS !== null
-                  ? "text-[#FFD23F]" // gold for the fastest lap
-                  : "text-white")
-            }
-          >
-            <span>{index + 1}</span>
-            <span className="flex items-center gap-2">
-              <i className={"inline-block h-3 w-3 " + (SWATCH[car.carId] ?? "bg-white")} />
-              {car.name}
-              {car.foul && (
-                <b className="bg-[#FF4D5E] px-1 py-0.5 text-[8px] text-[#0A0A12]">FOUL</b>
-              )}
-            </span>
-            <span className="text-right">
-              {car.foul || car.lapTimeS === null ? "--.--" : car.lapTimeS.toFixed(2) + "s"}
-            </span>
-            <span className="text-right">
-              {car.speedKmh === null ? "--" : car.speedKmh.toFixed(1) + " km/h"}
-            </span>
-          </div>
-        ))}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {lanes.map(({ lane, other }) => {
+            const isWinner = winner === lane.id || winner === "TIE";
+            const isFalseStart = lane.state === "FALSE_START";
+            const delta = formatDelta(lane, other);
 
-        {/* Status bar */}
-        <div className="mt-1 flex items-center gap-2 border-t-2 border-[#262A36] pt-3 text-[10px] text-[#9AA3B5]">
-          <i className={"inline-block h-2 w-2 " + statusDot} />
-          {statusText}
+            return (
+              <div
+                key={lane.id}
+                className={
+                  "flex flex-col justify-between gap-3 border-2 p-4 " +
+                  (isFalseStart
+                    ? "border-[#FF4D5E] bg-[#1A0D12]"
+                    : isWinner
+                      ? "border-[#FFD23F] bg-[#18160C]"
+                      : "border-[#262A36] bg-[#10131C]")
+                }
+              >
+                {/* Lane Header + False-Start / Winner Badge */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 text-xs">
+                    <i className={"inline-block h-3 w-3 " + LANE_SWATCH[lane.id]} />
+                    {lane.name.toUpperCase()}
+                  </span>
+
+                  {isFalseStart ? (
+                    <span className="bg-[#FF4D5E] px-2 py-1 text-[8px] text-[#0A0A12]">
+                      FALSE START
+                    </span>
+                  ) : isWinner ? (
+                    <span className="bg-[#FFD23F] px-2 py-1 text-[8px] text-[#0A0A12]">
+                      {winner === "TIE" ? "TIE" : "WINNER"}
+                    </span>
+                  ) : null}
+                </div>
+
+                {/* Live / Final Time */}
+                <div className="border-y-2 border-dashed border-[#262A36] py-3 text-center">
+                  <p
+                    className={
+                      "text-xl " +
+                      (isFalseStart
+                        ? "text-[#FF4D5E]"
+                        : isWinner
+                          ? "text-[#FFD23F]"
+                          : "text-white")
+                    }
+                  >
+                    {isFalseStart ? "--.---" : formatTime(lane.timeS)}
+                  </p>
+                  {delta && !isFalseStart && (
+                    <p className="mt-2 text-[10px] text-[#9AA3B5]">DELTA {delta}</p>
+                  )}
+                </div>
+
+                {/* Lane Telemetry Details */}
+                <div className="flex items-center justify-between text-[10px] text-[#9AA3B5]">
+                  <span>{LANE_STATE_LABEL[lane.state]}</span>
+                  <span className={lane.startDetected ? "text-[#38D96B]" : "text-[#586074]"}>
+                    {lane.startDetected ? "START OK" : "WAIT IR"}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Status Bar */}
+        <div className="mt-4 flex items-center justify-between gap-2 border-t-2 border-[#262A36] pt-3 text-[10px] text-[#9AA3B5]">
+          <span className="flex items-center gap-2">
+            <i className={"inline-block h-2 w-2 " + statusDot} />
+            {statusText}
+          </span>
+          {timeDelta && <span>SPLIT: {timeDelta}</span>}
         </div>
       </section>
     </main>

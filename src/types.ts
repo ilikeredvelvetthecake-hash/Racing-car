@@ -1,26 +1,59 @@
-// Where the race is right now.
-// idle -> waiting -> red -> yellow -> green -> finished
-export type RaceState = "idle" | "waiting" | "red" | "yellow" | "green" | "finished";
+export type BoardRaceState = "IDLE" | "RED" | "YELLOW" | "RUNNING" | "FINISHED" | "STOPPED";
 
-// ONE car's data for the current lap.
-export type Car = {
-  carId: number;
+export type LaneState = "WAITING" | "RUNNING" | "FINISHED" | "FALSE_START";
+
+export type Winner = "NONE" | "A" | "B" | "TIE";
+
+export type LaneId = "A" | "B";
+
+export type RaceCommand = "START" | "STOP";
+
+export type StatusMessage = {
+  type: "status";
+  state: BoardRaceState;
+  elapsedSeconds: number;
+  startDetected: boolean;
+  sequence: number;
+  laneAState: LaneState;
+  laneBState: LaneState;
+  startDetectedA: boolean;
+  startDetectedB: boolean;
+  timeA: number | null;
+  timeB: number | null;
+  winner: Winner;
+};
+
+export type AckMessage = {
+  type: "ack";
+  command: string;
+  accepted: boolean;
+  message: string;
+};
+
+export type ErrorMessage = {
+  type: "error";
+  message: string;
+};
+
+export type BoardMessage = StatusMessage | AckMessage | ErrorMessage;
+
+export type LaneTelemetry = {
+  id: LaneId;
   name: string;
-  lapTimeS: number | null; // null = lap not finished yet
-  speedKmh: number | null; // null = not measured yet
-  foul: boolean; // true when the car started early
+  state: LaneState;
+  startDetected: boolean;
+  timeS: number | null;
 };
 
-// Everything the page needs to draw itself.
 export type Race = {
-  state: RaceState;
-  cars: Car[];
-  foulUnknown: boolean; // true when the hardware said "foul" without naming the car
+  state: BoardRaceState;
+  waitingForHardware: boolean;
+  elapsedSeconds: number;
+  startDetected: boolean;
+  sequence: number;
+  laneA: LaneTelemetry;
+  laneB: LaneTelemetry;
+  winner: Winner;
+  lastAck: AckMessage | null;
+  lastError: string | null;
 };
-
-// The messages the backend sends through the WebSocket.
-export type RaceEvent =
-  | { type: "status"; state: "idle" | "waiting" }
-  | { type: "light"; state: "red" | "yellow" | "green" }
-  | { type: "foul"; car_id: number | null }
-  | { type: "result"; car_id: number; lap_time_s: number; speed_kmh: number | null };
