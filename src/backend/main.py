@@ -16,7 +16,7 @@ from serial_parser import AckMessage, ErrorMessage, StatusMessage, parse_line
 
 SERIAL_PORT = "COM3"  # change this to the ESP32's port (see Arduino IDE > Tools > Port)
 BAUD_RATE = 115200  # must match Serial.begin(115200) in the ESP32 code
-SIMULATE_FALSE_START = False  # simulation mode only: True = pretend Lane A started early
+SIMULATE_FALSE_START: bool | str = "Both"  # False | "A" | "B" | "BOTH" (True = "A")
 
 # 1. Connect to the ESP32. If it is not plugged in, we run in SIMULATION mode.
 try:
@@ -91,13 +91,69 @@ async def simulate_race():
     await emit_status(StatusMessage(state="RED", sequence=seq))
     await asyncio.sleep(2.0)
 
-    if SIMULATE_FALSE_START:
+    foul_mode = (
+        "A"
+        if SIMULATE_FALSE_START is True
+        else str(SIMULATE_FALSE_START).upper()
+        if isinstance(SIMULATE_FALSE_START, str)
+        else ""
+    )
+
+    if foul_mode in {"A", "B", "BOTH"}:
+        if foul_mode == "BOTH":
+            await emit_status(
+                StatusMessage(
+                    state="YELLOW",
+                    sequence=seq,
+                    laneAState="FALSE_START",
+                    laneBState="WAITING",
+                )
+            )
+            await asyncio.sleep(1.0)
+            await emit_status(
+                StatusMessage(
+                    state="FINISHED",
+                    sequence=seq,
+                    laneAState="FALSE_START",
+                    laneBState="FALSE_START",
+                    timeA=None,
+                    timeB=None,
+                    winner="NONE",
+                )
+            )
+            return
+
+        if foul_mode == "A":
+            await emit_status(
+                StatusMessage(
+                    state="YELLOW",
+                    sequence=seq,
+                    laneAState="FALSE_START",
+                    laneBState="WAITING",
+                )
+            )
+            await asyncio.sleep(1.5)
+            await emit_status(
+                StatusMessage(
+                    state="FINISHED",
+                    sequence=seq,
+                    laneAState="FALSE_START",
+                    laneBState="FINISHED",
+                    startDetected=True,
+                    startDetectedB=True,
+                    timeA=None,
+                    timeB=round(random.uniform(2.1, 3.8), 3),
+                    winner="B",
+                )
+            )
+            return
+
         await emit_status(
             StatusMessage(
                 state="YELLOW",
                 sequence=seq,
-                laneAState="FALSE_START",
-                laneBState="WAITING",
+                laneAState="WAITING",
+                laneBState="FALSE_START",
             )
         )
         await asyncio.sleep(1.5)
@@ -105,13 +161,13 @@ async def simulate_race():
             StatusMessage(
                 state="FINISHED",
                 sequence=seq,
-                laneAState="FALSE_START",
-                laneBState="FINISHED",
+                laneAState="FINISHED",
+                laneBState="FALSE_START",
                 startDetected=True,
-                startDetectedB=True,
-                timeA=None,
-                timeB=round(random.uniform(2.1, 3.8), 3),
-                winner="B",
+                startDetectedA=True,
+                timeA=round(random.uniform(2.1, 3.8), 3),
+                timeB=None,
+                winner="A",
             )
         )
         return
