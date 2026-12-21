@@ -71,6 +71,7 @@ export default function Leaderboard() {
     laneB,
     winner,
     lastError,
+    runs,
   } = race;
 
   const raceActive =
@@ -241,6 +242,63 @@ export default function Leaderboard() {
           </span>
           {timeDelta && <span>SPLIT: {timeDelta}</span>}
         </div>
+      </section>
+
+      {/* Persisted Run History (SQLite) */}
+      <section className="w-full max-w-2xl border-4 border-[#262A36] bg-[#0A0A12] p-4">
+        <div className="mb-3 flex items-center justify-between border-b-2 border-[#262A36] pb-2 text-[10px] text-[#9AA3B5]">
+          <span>RECENT RUNS</span>
+          <span>{runs.length} SAVED</span>
+        </div>
+
+        {runs.length === 0 ? (
+          <p className="py-3 text-center text-[10px] text-[#586074]">NO RUNS RECORDED YET</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-[10px]">
+              <thead>
+                <tr className="border-b-2 border-[#262A36] text-[#9AA3B5]">
+                  <th className="py-2 pr-3">RUN</th>
+                  <th className="py-2 pr-3">LANE A</th>
+                  <th className="py-2 pr-3">LANE B</th>
+                  <th className="py-2">WINNER</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...runs].reverse().map((run) => (
+                  <tr key={run.id} className="border-b border-[#161922] last:border-b-0">
+                    <td className="py-2 pr-3 text-[#9AA3B5]">#{run.run_number}</td>
+                    <td className="py-2 pr-3">
+                      {run.car1_status === "Foul" ? (
+                        <span className="text-[#FF4D5E]">FOUL</span>
+                      ) : (
+                        formatTime(run.car1_time_s)
+                      )}
+                    </td>
+                    <td className="py-2 pr-3">
+                      {run.car2_status === "Foul" ? (
+                        <span className="text-[#FF4D5E]">FOUL</span>
+                      ) : (
+                        formatTime(run.car2_time_s)
+                      )}
+                    </td>
+                    <td className="py-2 text-[#FFD23F]">
+                      {run.winner === "Car1"
+                        ? "LANE A"
+                        : run.winner === "Car2"
+                          ? "LANE B"
+                          : run.winner === "Draw"
+                            ? "TIE"
+                            : run.winner === "None" || !run.winner
+                              ? "--"
+                              : run.winner.toUpperCase()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
     </main>
   );

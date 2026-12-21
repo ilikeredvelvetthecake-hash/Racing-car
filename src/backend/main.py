@@ -6,17 +6,18 @@ import asyncio
 import json
 import random
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Any, Optional
 
 import serial
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
+from database import get_runs, init_db, record_car_result, set_run_winner
 from serial_parser import AckMessage, ErrorMessage, StatusMessage, parse_line
 
 SERIAL_PORT = "COM3"  # change this to the ESP32's port (see Arduino IDE > Tools > Port)
 BAUD_RATE = 115200  # must match Serial.begin(115200) in the ESP32 code
-SIMULATE_FALSE_START: bool | str = "Both"  # False | "A" | "B" | "BOTH" (True = "A")
+SIMULATE_FALSE_START: bool | str = "False"  # False | "A" | "B" | "BOTH" (True = "A")
 
 # 1. Connect to the ESP32. If it is not plugged in, we run in SIMULATION mode.
 try:
@@ -31,6 +32,88 @@ connected_clients: list[WebSocket] = []
 latest_status: Optional[StatusMessage] = None
 sim_task: Optional[asyncio.Task] = None
 sim_sequence = 0
+
+# Track which lanes have already been recorded per ESP32 sequence number
+recorded_lanes_by_seq: dict[int, set[int]] = {}
+recorded_winner_by_seq: set[int] = set()
+seq_to_run_number: dict[int, int] = {}
+
+
+def _map_winner(raw_winner: Any) -> Optional[str]:
+    """Map ESP32 winner ('A', 'B', 'TIE', 'NONE') to database winner values."""
+    if raw_winner is None:
+        return None
+    val = str(raw_winner).strip().upper()
+    if val in ("A", "1", "CAR1"):
+        return "Car1"
+    if val in ("B", "2", "CAR2"):
+        return "Car2"
+    if val in ("TIE", "DRAW"):
+        return "Draw"
+    if val in ("NONE", "NULL", ""):
+        return "None"
+    return str(raw_winner).strip()
+
+
+def _map_lane_status(lane_state: Any) -> Optional[str]:
+    """Convert ESP32 laneAState/laneBState into 'Completed' or 'Foul' when finalized."""
+    if not isinstance(lane_state, str):
+        return None
+    st = lane_state.strip().upper()
+    if st == "FALSE_START":
+        return "Foul"
+    if st == "FINISHED":
+        return "Completed"
+    return None
+
+
+def _persist_status_to_db(status: StatusMessage) -> bool:
+    """Persist finalized Car1/Car2 results and winner from a StatusMessage. Returns True if DB changed."""
+    seq = status.sequence
+    if seq <= 0:
+        return False
+
+    recorded_lanes = recorded_lanes_by_seq.setdefault(seq, set())
+    db_changed = False
+
+    lanes_spec = [
+        (1, status.laneAState, status.timeA),
+        (2, status.laneBState, status.timeB),
+    ]
+
+    for car_id, lane_state, time_val in lanes_spec:
+        if car_id in recorded_lanes:
+            continue
+        outcome = _map_lane_status(lane_state)
+        if outcome is None:
+            continue
+
+        clean_time: Optional[float] = None
+        if outcome == "Completed" and time_val is not None and time_val >= 0:
+            clean_time = float(time_val)
+
+        try:
+            res = record_car_result(
+                car_id=car_id,
+                status=outcome,
+                time_s=clean_time,
+            )
+            recorded_lanes.add(car_id)
+            seq_to_run_number[seq] = int(res["run"]["run_number"])
+            db_changed = True
+        except ValueError as exc:
+            print(f"[DB Warning] {exc}")
+
+    if status.state == "FINISHED" and seq not in recorded_winner_by_seq:
+        mapped_winner = _map_winner(status.winner)
+        if mapped_winner is not None:
+            run_num = seq_to_run_number.get(seq)
+            if run_num is not None:
+                set_run_winner(run_num, mapped_winner)
+                recorded_winner_by_seq.add(seq)
+                db_changed = True
+
+    return db_changed
 
 
 async def broadcast(payload: dict):
@@ -48,6 +131,8 @@ async def emit_status(status: StatusMessage):
     global latest_status
     latest_status = status
     await broadcast(status.model_dump())
+    if _persist_status_to_db(status):
+        await broadcast({"type": "runs_update", "runs": get_runs()})
 
 
 async def read_serial_forever():
@@ -286,6 +371,7 @@ async def handle_command(cmd: str):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    init_db()
     task = asyncio.create_task(read_serial_forever())  # starts with the server
     yield
     task.cancel()
@@ -296,11 +382,19 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 
+@app.get("/api/runs")
+async def list_runs():
+    return {"runs": get_runs()}
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     connected_clients.append(websocket)
     print("A browser has connected to the Dashboard!")
+    await websocket.send_text(
+        json.dumps({"type": "runs_update", "runs": get_runs()}, separators=(",", ":"))
+    )
     if latest_status is not None:
         await websocket.send_text(
             json.dumps(latest_status.model_dump(), separators=(",", ":"))

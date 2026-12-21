@@ -35,7 +35,25 @@ export type ErrorMessage = {
   message: string;
 };
 
-export type BoardMessage = StatusMessage | AckMessage | ErrorMessage;
+export type StraightRun = {
+  id: number;
+  run_number: number;
+  status: "in_progress" | "completed";
+  created_at: string;
+  completed_at: string | null;
+  car1_status: "Completed" | "Foul" | null;
+  car1_time_s: number | null;
+  car2_status: "Completed" | "Foul" | null;
+  car2_time_s: number | null;
+  winner: string | null;
+};
+
+export type RunsUpdateMessage = {
+  type: "runs_update";
+  runs: StraightRun[];
+};
+
+export type BoardMessage = StatusMessage | AckMessage | ErrorMessage | RunsUpdateMessage;
 
 export type LaneTelemetry = {
   id: LaneId;
@@ -56,4 +74,5 @@ export type Race = {
   winner: Winner;
   lastAck: AckMessage | null;
   lastError: string | null;
+  runs: StraightRun[];
 };

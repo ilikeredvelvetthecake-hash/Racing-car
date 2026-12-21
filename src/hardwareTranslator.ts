@@ -6,7 +6,9 @@ import type {
   BoardRaceState,
   ErrorMessage,
   LaneState,
+  RunsUpdateMessage,
   StatusMessage,
+  StraightRun,
   Winner,
 } from "./types";
 
@@ -100,6 +102,18 @@ function parseError(msg: Record<string, unknown>): ErrorMessage | null {
   };
 }
 
+function parseRunsUpdate(msg: Record<string, unknown>): RunsUpdateMessage | null {
+  if (!Array.isArray(msg.runs)) return null;
+  const runs: StraightRun[] = msg.runs.filter(
+    (item): item is StraightRun =>
+      typeof item === "object" && item !== null && typeof (item as StraightRun).run_number === "number",
+  );
+  return {
+    type: "runs_update",
+    runs,
+  };
+}
+
 export function parseBoardObject(value: unknown): BoardMessage | null {
   if (typeof value !== "object" || value === null) return null;
   const msg = value as Record<string, unknown>;
@@ -107,6 +121,7 @@ export function parseBoardObject(value: unknown): BoardMessage | null {
   if (msg.type === "status") return parseStatus(msg);
   if (msg.type === "ack") return parseAck(msg);
   if (msg.type === "error") return parseError(msg);
+  if (msg.type === "runs_update") return parseRunsUpdate(msg);
   return null;
 }
 
