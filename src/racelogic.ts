@@ -23,6 +23,7 @@ export function initialRace(): Race {
     winner: "NONE",
     lastAck: null,
     lastError: null,
+    runs: [],
   };
 }
 
@@ -64,6 +65,12 @@ export function applyBoardMessage(race: Race, message: BoardMessage): Race {
         ...race,
         waitingForHardware: false,
         lastError: message.message,
+      };
+
+    case "runs_update":
+      return {
+        ...race,
+        runs: message.runs,
       };
   }
 }
