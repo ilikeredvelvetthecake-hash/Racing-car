@@ -1,5 +1,11 @@
-import type { BoardRaceState, LaneId, LaneState, LaneTelemetry, Winner } from "../types";
-import { useRace } from "../useRace.ts";
+import type { BoardRaceState, LaneId, LaneState, LaneTelemetry, Race, RaceCommand, Winner } from "../types";
+
+export type DarkLeaderboardProps = {
+  race: Race;
+  connected: boolean;
+  send: (command: RaceCommand) => void;
+  onToggleTheme?: () => void;
+};
 
 const LANE_SWATCH: Record<LaneId, string> = {
   A: "bg-[#FF4D5E]",
@@ -32,14 +38,6 @@ function formatTime(timeS: number | null): string {
   return timeS === null ? "--.---" : `${timeS.toFixed(3)}s`;
 }
 
-function formatDelta(lane: LaneTelemetry, other: LaneTelemetry): string | null {
-  if (lane.timeS === null || other.timeS === null) return null;
-  const diff = lane.timeS - other.timeS;
-  if (Math.abs(diff) < 0.0005) return "0.000s";
-  const sign = diff > 0 ? "+" : "-";
-  return `${sign}${Math.abs(diff).toFixed(3)}s`;
-}
-
 function getWinnerBanner(winner: Winner, laneA: LaneTelemetry, laneB: LaneTelemetry) {
   if (winner === "A") {
     return { title: "LANE A WINS!", subtitle: "CHECKERED FLAG", tone: "bg-[#D62839] text-white" };
@@ -60,12 +58,15 @@ function getWinnerBanner(winner: Winner, laneA: LaneTelemetry, laneB: LaneTeleme
   return null;
 }
 
-export default function Leaderboard() {
-  const { race, connected, send } = useRace();
+export default function Leaderboard({
+  race,
+  connected,
+  send,
+  onToggleTheme,
+}: DarkLeaderboardProps) {
   const {
     state,
     waitingForHardware,
-    elapsedSeconds,
     sequence,
     laneA,
     laneB,
@@ -99,18 +100,23 @@ export default function Leaderboard() {
     statusDot = "bg-[#FFD23F]";
   }
 
-  const lanes: Array<{ lane: LaneTelemetry; other: LaneTelemetry }> = [
-    { lane: laneA, other: laneB },
-    { lane: laneB, other: laneA },
+  const lanes: Array<{ lane: LaneTelemetry }> = [
+    { lane: laneA },
+    { lane: laneB },
   ];
 
-  const timeDelta =
-    laneA.timeS !== null && laneB.timeS !== null
-      ? Math.abs(laneA.timeS - laneB.timeS).toFixed(3) + "s"
-      : null;
-
   return (
-    <main className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#2B2E36] p-4 text-white">
+    <main className="relative flex min-h-screen flex-col items-center justify-center gap-4 bg-[#2B2E36] p-4 text-white">
+      {onToggleTheme && (
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          className="cursor-pointer self-end border-2 border-[#FFD23F] bg-[#0A0A12] px-3 py-2 text-[10px] text-[#FFD23F] shadow-[3px_3px_0_#D62839] hover:bg-[#161922] sm:absolute sm:top-4 sm:right-4"
+        >
+          BRIGHT UI
+        </button>
+      )}
+
       {/* Title */}
       <h1 className="border-b-4 border-[#8F1A26] bg-[#D62839] px-8 py-4 text-center text-lg">
         LEADERBOARD
@@ -153,10 +159,7 @@ export default function Leaderboard() {
       {winnerBanner && (
         <div className={`w-full max-w-2xl border-4 border-[#FFD23F] p-4 text-center ${winnerBanner.tone}`}>
           <p className="text-base">{winnerBanner.title}</p>
-          <p className="mt-2 text-[10px] opacity-90">
-            {winnerBanner.subtitle}
-            {timeDelta ? ` · DELTA ${timeDelta}` : ""}
-          </p>
+          <p className="mt-2 text-[10px] opacity-90">{winnerBanner.subtitle}</p>
         </div>
       )}
 
@@ -164,14 +167,12 @@ export default function Leaderboard() {
       <section className="w-full max-w-2xl border-4 border-[#FFD23F] bg-[#0A0A12] p-4 shadow-[6px_6px_0_#D62839]">
         <div className="mb-3 flex items-center justify-between border-b-2 border-[#262A36] pb-3 text-[10px] text-[#9AA3B5]">
           <span>RACE #{sequence}</span>
-          <span>ELAPSED: {elapsedSeconds.toFixed(3)}s</span>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {lanes.map(({ lane, other }) => {
+          {lanes.map(({ lane }) => {
             const isWinner = winner === lane.id || winner === "TIE";
             const isFalseStart = lane.state === "FALSE_START";
-            const delta = formatDelta(lane, other);
 
             return (
               <div
@@ -217,9 +218,6 @@ export default function Leaderboard() {
                   >
                     {isFalseStart ? "--.---" : formatTime(lane.timeS)}
                   </p>
-                  {delta && !isFalseStart && (
-                    <p className="mt-2 text-[10px] text-[#9AA3B5]">DELTA {delta}</p>
-                  )}
                 </div>
 
                 {/* Lane Telemetry Details */}
@@ -240,7 +238,6 @@ export default function Leaderboard() {
             <i className={"inline-block h-2 w-2 " + statusDot} />
             {statusText}
           </span>
-          {timeDelta && <span>SPLIT: {timeDelta}</span>}
         </div>
       </section>
 
